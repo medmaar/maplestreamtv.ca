@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import PhoneInput from "react-phone-number-input";
 import "react-phone-number-input/style.css";
 import { celebrate } from "../../../components/Celebrate";
@@ -30,10 +30,52 @@ const inputStyle: React.CSSProperties = {
   outline: "none",
 };
 
+type TurnstileApi = {
+  render: (el: HTMLElement, opts: Record<string, unknown>) => string;
+  reset: (id?: string) => void;
+};
+declare global {
+  interface Window { turnstile?: TurnstileApi }
+}
+
 export default function FreeTrialForm() {
   const [form, setForm] = useState({ full_name: "", email: "", device: "", message: "" });
   const [phone, setPhone] = useState<string | undefined>("");
   const [status, setStatus] = useState<"idle" | "loading" | "success" | "error">("idle");
+  const [errorMsg, setErrorMsg] = useState("");
+  // Cloudflare Turnstile (bot check). The site key comes from the trial worker, so the widget
+  // only appears once it is switched on there.
+  const [siteKey, setSiteKey] = useState("");
+  const [token, setToken] = useState("");
+  const widgetRef = useRef<HTMLDivElement>(null);
+  const widgetId = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    fetch(`${WORKER_URL}/trial-config`)
+      .then((r) => r.json())
+      .then((d) => setSiteKey(String(d.turnstile_sitekey || "")))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!siteKey) return;
+    const render = () => {
+      if (!window.turnstile || !widgetRef.current || widgetId.current) return;
+      widgetId.current = window.turnstile.render(widgetRef.current, {
+        sitekey: siteKey,
+        theme: "dark",
+        callback: (t: string) => setToken(t),
+        "expired-callback": () => setToken(""),
+        "error-callback": () => setToken(""),
+      });
+    };
+    if (window.turnstile) { render(); return; }
+    const s = document.createElement("script");
+    s.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+    s.async = true;
+    s.onload = render;
+    document.head.appendChild(s);
+  }, [siteKey]);
 
   function handleChange(
     e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>
@@ -44,7 +86,13 @@ export default function FreeTrialForm() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (siteKey && !token) {
+      setErrorMsg("Please complete the security check below, then try again.");
+      setStatus("error");
+      return;
+    }
     setStatus("loading");
+    setErrorMsg("");
     try {
       const res = await fetch(WORKER_URL, {
         method: "POST",
@@ -56,11 +104,15 @@ export default function FreeTrialForm() {
           whatsapp: phone || "",
           notes:    form.message || "",
           country:  "Canada",
+          turnstile_token: token,
         }),
       });
 
       const data = await res.json();
-      if (!res.ok || !data.success) throw new Error(data.error || "Worker error");
+      if (!res.ok || !data.success) {
+        if (data.message) setErrorMsg(String(data.message));
+        throw new Error(data.error || data.code || "Worker error");
+      }
 
       setStatus("success");
       celebrate("trial", form.email);
@@ -69,6 +121,8 @@ export default function FreeTrialForm() {
     } catch (err) {
       console.error("Trial error:", err);
       setStatus("error");
+      // A token can only be used once: get a fresh one for the next try.
+      if (window.turnstile && widgetId.current) { window.turnstile.reset(widgetId.current); setToken(""); }
     }
   }
 
@@ -83,7 +137,7 @@ export default function FreeTrialForm() {
           className="rounded-2xl px-4 py-3 text-sm font-medium"
           style={{ background: "rgba(253,3,34,0.1)", border: "1px solid rgba(253,3,34,0.3)", color: "#ff6b6b" }}
         >
-          Our free trials are currently paused.
+          {errorMsg || "Our free trials are currently paused."}
         </div>
       )}
 
@@ -166,6 +220,8 @@ export default function FreeTrialForm() {
           style={{ ...inputStyle, resize: "vertical" }}
         />
       </div>
+
+      {siteKey && <div ref={widgetRef} className="flex justify-center" />}
 
       <button
         type="submit"
