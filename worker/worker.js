@@ -756,7 +756,14 @@ async function handleFetch(request, env) {
   }
 
   const _bot = await trialBotCheck(request, env, body, name, email);
-  if (_bot) { console.log(`[bot] trial blocked (${_bot}) ${email}`); return jsonRes({ success: true, pending: true }); }
+  if (_bot) {
+    console.log(`[bot] trial blocked (${_bot}) ${email}`);
+    // Email problems: tell the visitor so a real person can retry with a proper address.
+    if (["bad_email", "hex_mailbox", "disposable_email", "disposable_list", "no_mail_domain", "domain_flood"].includes(_bot)) {
+      return jsonRes({ success: false, code: "email", message: "Please use a valid email address. Temporary or disposable emails can't receive a free trial." }, 400);
+    }
+    return jsonRes({ success: true, pending: true });
+  }
 
   // One trial per mailbox and per phone number; a soft limit per network.
   const normEmail = normalizeEmail(email);
