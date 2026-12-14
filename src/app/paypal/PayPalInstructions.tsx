@@ -27,31 +27,25 @@ export default function PayPalInstructions() {
     </>
   ) : (
     <>
-      <dl className="my-6 space-y-4 rounded-2xl border border-white/10 bg-[#10131e] p-5">
-        <div>
-          <dt className="text-sm text-gray-300">Amount</dt>
-          <dd className="text-3xl font-extrabold">${amount} USD</dd>
-        </div>
-        <div>
-          <dt className="text-sm text-gray-300">Plan</dt>
-          <dd className="font-semibold">
-            {plan?.replace("-", " ")} · {deviceCount} {deviceCount === 1 ? "device" : "devices"}
-          </dd>
-        </div>
-        <div>
-          <dt className="text-sm text-gray-300">PayPal recipient</dt>
-          <dd className="break-words font-semibold">
-            <a className="underline underline-offset-4" href={`mailto:${paypalEmail}`}>{paypalEmail}</a>
-          </dd>
-        </div>
-      </dl>
-      <div className="space-y-3 text-gray-200">
-        <p>Please send the payment via <strong>Friends &amp; Family</strong>.</p>
-        <p><strong>Important:</strong> Please do not mention IPTV in the payment note.</p>
-      </div>
+      <p className="mt-[22px] text-4xl font-extrabold tracking-tight">
+        ${amount} <span className="text-base tracking-normal text-[#c8ccda]">USD</span>
+      </p>
+      <p className="mt-1 text-sm text-[#c8ccda]">
+        {plan?.replace("-", " ")} · {deviceCount} {deviceCount === 1 ? "device" : "devices"}
+      </p>
+      <ol className="my-6 list-decimal border-t border-[#303444] pl-[30px] [&>li]:border-b [&>li]:border-[#303444] [&>li]:py-3 [&>li]:pl-[5px] marker:font-extrabold marker:text-[#ff6069]">
+        <li>
+          Send the payment to{" "}
+          <a className="block break-words font-bold underline underline-offset-4" href={`mailto:${paypalEmail}`}>
+            {paypalEmail}
+          </a>
+        </li>
+        <li>Select <strong>Friends &amp; Family</strong>.</li>
+        <li>Do not write <strong>IPTV</strong> in the payment note.</li>
+      </ol>
       <a
         href="https://www.paypal.com/myaccount/transfer/homepage"
-        className="mt-7 block rounded-full bg-red-600 px-5 py-3 text-center font-bold text-white transition hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white"
+        className="block rounded-full bg-[#cf1028] px-5 py-[13px] text-center font-extrabold text-white transition hover:bg-[#b90e23] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white"
       >
         Open PayPal
       </a>
