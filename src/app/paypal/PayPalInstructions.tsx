@@ -5,18 +5,35 @@ import { useSearchParams } from "next/navigation";
 import { devicePrices } from "../ca/[plan]/planPricing";
 
 const paypalEmail = "jerrd.politch@outlook.com";
+const invoiceAmounts = new Set([
+  "9", "18", "27", "29", "36", "39", "45", "49", "50", "69",
+  "75", "89", "99", "105", "120", "135", "140", "175", "180", "225",
+]);
+const monthPlans: Record<string, string> = {
+  "1": "1-month",
+  "3": "3-months",
+  "6": "6-months",
+  "12": "12-months",
+};
 
 export default function PayPalInstructions() {
   const params = useSearchParams();
-  const plans = params.getAll("plan");
-  const deviceCounts = params.getAll("devices");
-  const plan = plans.length === 1 ? plans[0] : undefined;
-  const devices = deviceCounts.length === 1 ? deviceCounts[0] : undefined;
-  const deviceCount = typeof devices === "string" && /^[1-9]\d*$/.test(devices) ? Number(devices) : 0;
+  const single = (name: string) => {
+    const values = params.getAll(name);
+    return values.length === 1 ? values[0] : "";
+  };
+  const fromInvoice = params.has("amountUsd");
+  const quotedAmount = single("amountUsd");
+  const months = single("months");
+  const plan = fromInvoice && Object.hasOwn(monthPlans, months) ? monthPlans[months] : single("plan");
+  const devices = single("devices");
+  const deviceCount = /^(?:[1-9]|10)$/.test(devices) ? Number(devices) : 0;
   const prices = plan && Object.prototype.hasOwnProperty.call(devicePrices, plan)
     ? devicePrices[plan]
     : undefined;
-  const amount = prices?.[deviceCount - 1];
+  const amount = fromInvoice
+    ? (invoiceAmounts.has(quotedAmount) ? Number(quotedAmount) : undefined)
+    : prices?.[deviceCount - 1];
 
   return amount === undefined ? (
     <>
@@ -30,9 +47,11 @@ export default function PayPalInstructions() {
       <p className="mt-[22px] text-4xl font-extrabold tracking-tight">
         ${amount} <span className="text-base tracking-normal text-[#c8ccda]">USD</span>
       </p>
-      <p className="mt-1 text-sm text-[#c8ccda]">
-        {plan?.replace("-", " ")} · {deviceCount} {deviceCount === 1 ? "device" : "devices"}
-      </p>
+      {prices && deviceCount > 0 && (
+        <p className="mt-1 text-sm text-[#c8ccda]">
+          {plan.replace("-", " ")} · {deviceCount} {deviceCount === 1 ? "device" : "devices"}
+        </p>
+      )}
       <p className="mt-6 text-gray-200">
         Follow the first three steps to pay with PayPal, then send us your payment confirmation.
       </p>
