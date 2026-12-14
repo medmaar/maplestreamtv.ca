@@ -33,15 +33,22 @@ export default function PayPalInstructions() {
       <p className="mt-1 text-sm text-[#c8ccda]">
         {plan?.replace("-", " ")} · {deviceCount} {deviceCount === 1 ? "device" : "devices"}
       </p>
-      <ol className="my-6 list-decimal border-t border-[#303444] pl-[30px] [&>li]:border-b [&>li]:border-[#303444] [&>li]:py-3 [&>li]:pl-[5px] marker:font-extrabold marker:text-[#ff6069]">
+      <p className="mt-6 text-gray-200">
+        Follow the first three steps to pay with PayPal, then send us your payment confirmation.
+      </p>
+      <ol className="mb-6 mt-3 list-decimal border-t border-[#303444] pl-[30px] [&>li]:border-b [&>li]:border-[#303444] [&>li]:py-3 [&>li]:pl-[5px] marker:font-extrabold marker:text-[#ff6069]">
         <li>
           Send the payment to{" "}
           <a className="block break-words font-bold underline underline-offset-4" href={`mailto:${paypalEmail}`}>
             {paypalEmail}
           </a>
         </li>
-        <li>Select <strong>Friends &amp; Family</strong>.</li>
+        <li>Send the payment only as <strong>Friends &amp; Family</strong>.</li>
         <li>Do not write <strong>IPTV</strong> in the payment note.</li>
+        <li>
+          Reply to your invoice email with a screenshot of your PayPal payment confirmation or transaction
+          so we can activate your subscription.
+        </li>
       </ol>
       <a
         href="https://www.paypal.com/myaccount/transfer/homepage"
