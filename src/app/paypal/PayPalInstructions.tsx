@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { devicePrices } from "../ca/[plan]/planPricing";
 
-const paypalEmail = "jerrd.politch@outlook.com";
+const paypalEmail = "leveur.banmo@outlook.com";
 const invoiceAmounts = new Set([
   "9", "18", "27", "29", "36", "39", "45", "49", "50", "69",
   "75", "89", "99", "105", "120", "135", "140", "175", "180", "225",
