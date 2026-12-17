@@ -547,6 +547,7 @@ function trialSubject() { return tkT("subject"); }
 // ── end trial emails ──
 
 function adminEmail(name, email, country, device, whatsapp, notes, username, password, m3uUrl) {
+  [name, email, country, device, whatsapp, notes] = [name, email, country, device, whatsapp, notes].map((v) => (v ? tkEsc(v) : v));
   return `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"></head>
 <body style="font-family:Arial,sans-serif;font-size:14px;color:#333;padding:20px;">
   <h2 style="color:#fd0322;margin-top:0;">New Free Trial — Maple Stream TV</h2>
@@ -657,11 +658,7 @@ async function trialBotCheck(request, env, body, name, email) {
   // 2. Form submitted too fast (ts = time the form was shown, ms)
   const ts = Number(b.ts || b.form_ts || 0);
   if (ts > 1e12 && Date.now() - ts < 3000) return "too_fast";
-  // 3. Random-looking names such as "hiiujqqrhj5626395654"
-  const n = String(name || "").trim();
-  if ((n.match(/\d/g) || []).length >= 4) return "name_digits";
-  if (/https?:|www\.|<|>/i.test(n)) return "name_link";
-  if (n.length >= 12 && !/\s/.test(n) && !/[aeiouyäöüåæøéèàâêîôûáíóú]{1}.*[aeiouyäöüåæøéèàâêîôûáíóú]/i.test(n)) return "name_no_vowels";
+  // 3. Names are not checked: a blank or odd name never blocks a real visitor.
   // 4. Email shape
   const e = String(email || "").trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/.test(e)) return "bad_email";
@@ -746,8 +743,19 @@ async function handleFetch(request, env) {
   try { body = await request.json(); }
   catch { return jsonRes({ success: false, error: "Invalid JSON" }, 400); }
 
-  const { name, email, country, device, whatsapp, notes } = body;
-  if (!name || !email) return jsonRes({ success: false, error: "Name and email required" }, 400);
+  // Be easy on visitors: only an email OR a phone number is needed. A blank name is filled in.
+  let { name, email, country, device, whatsapp, notes } = body;
+  email = String(email || "").trim();
+  name = String(name || "").trim() || (email.includes("@") ? email.slice(0, email.indexOf("@")) : "") || "Guest";
+  whatsapp = String(whatsapp || "").trim();
+  const phoneOnly = whatsapp.replace(/\D/g, "");
+  const hasPhone = phoneOnly.length >= 7;
+  const emailLooksOk = /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(email);
+  if (!emailLooksOk && !hasPhone) {
+    return jsonRes({ success: false, code: "contact", message: email
+      ? "That email address doesn't look quite right. Please check it (for example name@gmail.com) or add your WhatsApp number and we'll send your trial there."
+      : "Please enter your email address or WhatsApp number so we can send you your free trial login." }, 400);
+  }
 
   const ip = request.headers.get("CF-Connecting-IP") || "";
   if (!(await turnstileOk(env, body.turnstile_token || body["cf-turnstile-response"], ip))) {
@@ -755,12 +763,35 @@ async function handleFetch(request, env) {
     return jsonRes({ success: false, code: "captcha", message: "Please complete the security check and try again." }, 403);
   }
 
+  // Email we can't send to (missing, typo, domain with no mailbox) but a phone number was given:
+  // don't turn the visitor away. Pass the request to the team to send the trial by WhatsApp.
+  const manualTrial = async (why) => {
+    if (hasPhone && (await env.TRIALS.get(`guard:phone:${phoneOnly}`))) {
+      return jsonRes({ success: false, code: "already", message: "A free trial was already sent for this phone number. Please check your WhatsApp, or message us and we'll help." });
+    }
+    if (ip && (await kvCount(env, `guard:ip:${ip}`)) >= TRIAL_IP_LIMIT) {
+      return jsonRes({ success: false, code: "limit", message: "Too many trial requests from your network today. Please message us on WhatsApp and we will set you up." });
+    }
+    try { await env.TRIALS.put(`guard:phone:${phoneOnly}`, "1", { expirationTtl: 90 * TRIAL_DAY }); } catch (_) {}
+    if (ip) await kvBump(env, `guard:ip:${ip}`, TRIAL_DAY);
+    console.log(`[guard] manual trial (${why}) ${email || "-"} ${phoneOnly}`);
+    const _note = `<div style="background:#fff3cd;border:1px solid #e0c36c;padding:12px;margin:12px;font-family:Arial,sans-serif;"><strong>⚠ Trial request without a usable email (${why}) — please send the trial by WhatsApp.</strong></div>`;
+    try { await sendEmail(ADMIN_EMAIL, `MANUAL / maplestreamtv.ca / trial / ${name} / ${whatsapp}`, _note + adminEmail(name, email || "—", country, device, whatsapp, notes, "", "", ""), env.RESEND_KEY); } catch (_) {}
+    return jsonRes({ success: true, pending: true, via: "whatsapp" });
+  };
+  if (!emailLooksOk) return manualTrial(email ? "bad_email" : "no_email");
+
   const _bot = await trialBotCheck(request, env, body, name, email);
   if (_bot) {
     console.log(`[bot] trial blocked (${_bot}) ${email}`);
-    // Email problems: tell the visitor so a real person can retry with a proper address.
-    if (["bad_email", "hex_mailbox", "disposable_email", "disposable_list", "no_mail_domain", "domain_flood"].includes(_bot)) {
-      return jsonRes({ success: false, code: "email", message: "Please use a valid email address. Temporary or disposable emails can't receive a free trial." }, 400);
+    // Temporary / throwaway mailboxes: the only email we refuse outright.
+    if (["hex_mailbox", "disposable_email", "disposable_list", "domain_flood"].includes(_bot)) {
+      return jsonRes({ success: false, code: "email", message: "Temporary or disposable emails can't receive a free trial. Please use your regular email (Gmail, Outlook, Yahoo, iCloud...)." }, 400);
+    }
+    // Email domain that can't receive mail (often a typo such as gmial.com).
+    if (["bad_email", "no_mail_domain"].includes(_bot)) {
+      if (hasPhone) return manualTrial(_bot);
+      return jsonRes({ success: false, code: "email", message: "We can't deliver to that email address. Please check the spelling, or add your WhatsApp number and we'll send your trial there." }, 400);
     }
     return jsonRes({ success: true, pending: true });
   }
