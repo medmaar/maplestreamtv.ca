@@ -86,6 +86,12 @@ export default function FreeTrialForm() {
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    // Only an email or a phone number is needed; everything else is optional.
+    if (!form.email.trim() && (phone || "").replace(/\D/g, "").length < 7) {
+      setErrorMsg("Please enter your email address or WhatsApp number so we can send you your free trial login.");
+      setStatus("error");
+      return;
+    }
     if (siteKey && !token) {
       setErrorMsg("Please complete the security check below, then try again.");
       setStatus("error");
@@ -98,8 +104,8 @@ export default function FreeTrialForm() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name:     form.full_name,
-          email:    form.email,
+          name:     form.full_name.trim(),
+          email:    form.email.trim(),
           device:   form.device || "Not specified",
           whatsapp: phone || "",
           notes:    form.message || "",
@@ -108,14 +114,15 @@ export default function FreeTrialForm() {
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
         if (data.message) setErrorMsg(String(data.message));
         throw new Error(data.error || data.code || "Worker error");
       }
 
       setStatus("success");
-      celebrate("trial", form.email);
+      if (data.via === "whatsapp") celebrate("trialWhatsapp");
+      else celebrate("trial", form.email);
       setForm({ full_name: "", email: "", device: "", message: "" });
       setPhone("");
     } catch (err) {
@@ -127,7 +134,7 @@ export default function FreeTrialForm() {
   }
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-4">
+    <form onSubmit={handleSubmit} noValidate className="space-y-4">
 
       {/* Success: the full-screen celebration (components/Celebrate) replaces the old inline message. */}
 
@@ -137,7 +144,7 @@ export default function FreeTrialForm() {
           className="rounded-2xl px-4 py-3 text-sm font-medium"
           style={{ background: "rgba(253,3,34,0.1)", border: "1px solid rgba(253,3,34,0.3)", color: "#ff6b6b" }}
         >
-          {errorMsg || "Our free trials are currently paused."}
+          {errorMsg || "Something went wrong sending your request. Please try again, or message us on WhatsApp and we'll set up your trial."}
         </div>
       )}
 
