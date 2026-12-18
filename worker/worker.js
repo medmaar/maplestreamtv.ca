@@ -577,7 +577,7 @@ const TRIAL_EXTRA_DISPOSABLE = ["euploading.com"];
 // Public list of ~11,000 throwaway domains (refreshed by its maintainers; cached for a day).
 const DISPOSABLE_LIST_URL = "https://raw.githubusercontent.com/disposable-email-domains/disposable-email-domains/main/disposable_email_blocklist.conf";
 // Big mailbox providers: trusted straight away, no further checks.
-const TRIAL_FREE_PROVIDERS = new Set(["gmail.com","googlemail.com","outlook.com","hotmail.com","hotmail.ca","live.com","live.ca","msn.com","yahoo.com","yahoo.ca","ymail.com","rocketmail.com","icloud.com","me.com","mac.com","aol.com","proton.me","protonmail.com","pm.me","gmx.com","gmx.net","mail.com","zoho.com","zohomail.com","videotron.ca","sympatico.ca","bell.net","rogers.com","shaw.ca","telus.net","cogeco.ca","eastlink.ca","sasktel.net","yandex.com","yandex.ru","web.de","orange.fr","free.fr","laposte.net","sfr.fr","hotmail.fr","live.fr","outlook.fr","yahoo.fr","menara.ma"]);
+const TRIAL_FREE_PROVIDERS = new Set(["gmail.com","googlemail.com","outlook.com","hotmail.com","hotmail.ca","live.com","live.ca","msn.com","yahoo.com","yahoo.ca","ymail.com","rocketmail.com","icloud.com","me.com","mac.com","aol.com","proton.me","protonmail.com","protonmail.ch","pm.me","gmx.com","gmx.net","mail.com","zoho.com","zohomail.com","videotron.ca","sympatico.ca","bell.net","rogers.com","shaw.ca","telus.net","cogeco.ca","eastlink.ca","sasktel.net","yandex.com","yandex.ru","web.de","orange.fr","free.fr","laposte.net","sfr.fr","hotmail.fr","live.fr","outlook.fr","yahoo.fr","menara.ma"]);
 const TRIAL_DAY = 24 * 60 * 60;
 const TRIAL_IP_LIMIT = 5;      // trials per IP per 24 h before the visitor is asked to WhatsApp us
 const TRIAL_DOMAIN_LIMIT = 3;  // trials per unknown (non-provider) domain per 24 h; a real company rarely needs more
@@ -619,6 +619,39 @@ async function domainReceivesMail(domain) {
     const a = await q("A");
     return a.answers > 0;
   } catch (e) { console.error("[guard] dns", e.message); return true; }
+}
+
+// Misspelt big-provider domains (pronton.me, gmial.com, hotmial.com...): fix them instead of
+// turning the visitor away. Only a close, unambiguous match to a known provider is fixed.
+const TRIAL_TYPO_FIX = { "protonmail.me": "proton.me", "proton.com": "proton.me", "protonmail.co": "protonmail.com", "protonmal.com": "protonmail.com", "pm.com": "pm.me" };
+function editDistance(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) {
+    d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+  }
+  return d[a.length][b.length];
+}
+// Returns { domain, sure } for the provider the visitor most likely meant, or null when unsure.
+// sure = an obvious Proton spelling, fixed without a DNS check.
+function providerTypoFix(domain) {
+  domain = String(domain || "").toLowerCase();
+  if (!domain || TRIAL_FREE_PROVIDERS.has(domain)) return null;
+  if (TRIAL_TYPO_FIX[domain]) return { domain: TRIAL_TYPO_FIX[domain], sure: true };
+  // Anything that is clearly "proton" or "protonmail" goes to Proton.
+  const name = domain.slice(0, domain.lastIndexOf(".")), tld = domain.slice(domain.lastIndexOf(".") + 1);
+  if (name.length >= 5 && editDistance(name, "protonmail") <= 2) return { domain: tld === "ch" ? "protonmail.ch" : "protonmail.com", sure: true };
+  if (name.length >= 5 && editDistance(name, "proton") <= 1) return { domain: "proton.me", sure: true };
+  if (domain.length < 8) return null;
+  const max = domain.length >= 10 ? 2 : 1;
+  let best = "", bestD = 99, tie = false;
+  for (const p of TRIAL_FREE_PROVIDERS) {
+    if (p.length < 8) continue;
+    const dist = editDistance(domain, p);
+    if (dist < bestD) { best = p; bestD = dist; tie = false; } else if (dist === bestD) tie = true;
+  }
+  return bestD <= max && !tie ? { domain: best, sure: false } : null;
 }
 
 // Same mailbox, different spelling: lower case, no +tag, no dots for Gmail.
@@ -780,6 +813,17 @@ async function handleFetch(request, env) {
     return jsonRes({ success: true, pending: true, via: "whatsapp" });
   };
   if (!emailLooksOk) return manualTrial(email ? "bad_email" : "no_email");
+
+  // Misspelt big-provider domain (e.g. pronton.me): send the trial to the provider they meant.
+  {
+    const at = email.lastIndexOf("@"), typed = email.slice(at + 1).toLowerCase();
+    const fixed = providerTypoFix(typed);
+    // Obvious Proton spellings are always fixed; other providers only when the typed domain takes no mail.
+    if (fixed && (fixed.sure || !(await domainReceivesMail(typed)))) {
+      console.log(`[guard] email typo fixed ${email} -> ${fixed.domain}`);
+      email = `${email.slice(0, at)}@${fixed.domain}`;
+    }
+  }
 
   const _bot = await trialBotCheck(request, env, body, name, email);
   if (_bot) {
