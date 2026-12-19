@@ -17,9 +17,9 @@ const ADMIN_EMAIL = "help@maplestreamtv.ca";
 const SITE_URL    = "https://maplestreamtv.ca";
 const PACK_NAME   = "USA - All";
 const WA_NUMBER   = "17828026280";
-// Admin copy of each new trial: "daily" = one summary email a day at DIGEST_HOUR_UTC (saves one
-// Resend credit per trial), "instant" = one email per trial as before.
-const ADMIN_NOTIFY    = "daily";
+// Admin copy of each new trial: "instant" = one email per trial, "daily" = one summary email a day
+// at DIGEST_HOUR_UTC (saves one Resend credit per trial).
+const ADMIN_NOTIFY    = "instant";
 const DIGEST_HOUR_UTC = 9; // 9 AM in Casablanca
 
 // ── helpers ───────────────────────────────────────────────────────────────────
@@ -566,44 +566,10 @@ function adminEmail(name, email, country, device, whatsapp, notes, username, pas
 </body></html>`;
 }
 
-// ── trial bot guard ──────────────────────────────────────────────────────────
-// Runs before any panel call or email. Returns a reason string for a bot, or "".
-// Bots get a normal-looking reply but no trial line, no credits used, no emails.
-// Real business domains (name@yourbrand.ca) always pass: we only drop domains that are on the
-// public throwaway list, that cannot receive mail at all, or that flood us with many trials.
-const TRIAL_DISPOSABLE = /@(mailinator|guerrillamail|sharklasers|10minutemail|temp-?mail|tempmail|yopmail|trashmail|getnada|dispostable|maildrop|fakeinbox|throwawaymail|mintemail|mohmal|emailondeck|moakt|tmpmail|burnermail)\./i;
-// Throwaway domains seen on this site that may not be on the public list yet.
-const TRIAL_EXTRA_DISPOSABLE = ["euploading.com"];
-// Public list of ~11,000 throwaway domains (refreshed by its maintainers; cached for a day).
-const DISPOSABLE_LIST_URL = "https://raw.githubusercontent.com/disposable-email-domains/disposable-email-domains/main/disposable_email_blocklist.conf";
+// ── trial email helpers ──────────────────────────────────────────────────────
 // Big mailbox providers: trusted straight away, no further checks.
 const TRIAL_FREE_PROVIDERS = new Set(["gmail.com","googlemail.com","outlook.com","hotmail.com","hotmail.ca","live.com","live.ca","msn.com","yahoo.com","yahoo.ca","ymail.com","rocketmail.com","icloud.com","me.com","mac.com","aol.com","proton.me","protonmail.com","protonmail.ch","pm.me","gmx.com","gmx.net","mail.com","zoho.com","zohomail.com","videotron.ca","sympatico.ca","bell.net","rogers.com","shaw.ca","telus.net","cogeco.ca","eastlink.ca","sasktel.net","yandex.com","yandex.ru","web.de","orange.fr","free.fr","laposte.net","sfr.fr","hotmail.fr","live.fr","outlook.fr","yahoo.fr","menara.ma"]);
 const TRIAL_DAY = 24 * 60 * 60;
-const TRIAL_IP_LIMIT = 5;      // trials per IP per 24 h before the visitor is asked to WhatsApp us
-const TRIAL_DOMAIN_LIMIT = 3;  // trials per unknown (non-provider) domain per 24 h; a real company rarely needs more
-
-let _disposableSet = null, _disposableAt = 0;
-async function disposableDomains() {
-  if (_disposableSet && Date.now() - _disposableAt < 6 * 3600 * 1000) return _disposableSet;
-  try {
-    const res = await fetch(DISPOSABLE_LIST_URL, { cf: { cacheTtl: TRIAL_DAY, cacheEverything: true } });
-    if (res.ok) {
-      const set = new Set((await res.text()).split("\n").map((l) => l.trim().toLowerCase()).filter((l) => l && !l.startsWith("#")));
-      if (set.size > 1000) { _disposableSet = set; _disposableAt = Date.now(); }
-    }
-  } catch (e) { console.error("[guard] disposable list", e.message); }
-  return _disposableSet || new Set();
-}
-
-// true when the domain (or a parent domain) is a known throwaway.
-async function isDisposableDomain(domain) {
-  if (TRIAL_EXTRA_DISPOSABLE.includes(domain)) return true;
-  const set = await disposableDomains();
-  const parts = domain.split(".");
-  for (let i = 0; i < parts.length - 1; i++) if (set.has(parts.slice(i).join("."))) return true;
-  return false;
-}
-
 // Can this domain receive mail? MX record, or an A record (mail falls back to it). Unsure → yes.
 async function domainReceivesMail(domain) {
   async function q(type) {
@@ -654,59 +620,12 @@ function providerTypoFix(domain) {
   return bestD <= max && !tie ? { domain: best, sure: false } : null;
 }
 
-// Same mailbox, different spelling: lower case, no +tag, no dots for Gmail.
-function normalizeEmail(email) {
+// Every trial request goes through. The only block is the blacklist below (Mo's rule).
+const TRIAL_BLACKLIST = ["euploading.com"];
+function trialBlacklisted(email) {
   const e = String(email || "").trim().toLowerCase();
-  const at = e.lastIndexOf("@");
-  if (at < 1) return e;
-  let local = e.slice(0, at).split("+")[0];
-  let domain = e.slice(at + 1);
-  if (domain === "googlemail.com") domain = "gmail.com";
-  if (domain === "gmail.com") local = local.replace(/\./g, "");
-  return `${local}@${domain}`;
-}
-
-async function kvCount(env, key) { return Number(await env.TRIALS.get(key)) || 0; }
-async function kvBump(env, key, ttl) { try { await env.TRIALS.put(key, String((await kvCount(env, key)) + 1), { expirationTtl: ttl }); } catch (_) {} }
-
-// Cloudflare Turnstile. Only enforced once the TURNSTILE_SECRET secret is set on the Worker.
-async function turnstileOk(env, token, ip) {
-  if (!env.TURNSTILE_SECRET) return true;
-  if (!token) return false;
-  try {
-    const form = new FormData();
-    form.append("secret", env.TURNSTILE_SECRET);
-    form.append("response", String(token));
-    if (ip) form.append("remoteip", ip);
-    const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", { method: "POST", body: form });
-    const d = await res.json();
-    return !!d.success;
-  } catch (e) { console.error("[guard] turnstile", e.message); return true; } // Cloudflare down: don't lock real people out
-}
-
-async function trialBotCheck(request, env, body, name, email) {
-  const b = body || {};
-  // 1. Honeypot fields: hidden inputs real visitors never fill
-  if (String(b.website || b.hp || b.company_url || "").trim()) return "honeypot";
-  // 2. Form submitted too fast (ts = time the form was shown, ms)
-  const ts = Number(b.ts || b.form_ts || 0);
-  if (ts > 1e12 && Date.now() - ts < 3000) return "too_fast";
-  // 3. Names are not checked: a blank or odd name never blocks a real visitor.
-  // 4. Email shape
-  const e = String(email || "").trim().toLowerCase();
-  if (!/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/.test(e)) return "bad_email";
-  const local = e.slice(0, e.lastIndexOf("@")), domain = e.slice(e.lastIndexOf("@") + 1);
-  // Machine-made mailboxes such as pt9bd1731ace594bdfa826d7dc4d98128c@...
-  if (/[0-9a-f]{20,}/.test(local) && /\d/.test(local)) return "hex_mailbox";
-  // 5. Throwaway mailboxes
-  if (TRIAL_DISPOSABLE.test(e)) return "disposable_email";
-  if (TRIAL_FREE_PROVIDERS.has(domain)) return "";
-  if (await isDisposableDomain(domain)) return "disposable_list";
-  // 6. Unknown domain (often a real business): it only has to be able to receive mail,
-  //    and must not be flooding us with trials (throwaway services rotate fresh domains).
-  if (!(await domainReceivesMail(domain))) return "no_mail_domain";
-  if ((await kvCount(env, `guard:dom:${domain}`)) >= TRIAL_DOMAIN_LIMIT) return "domain_flood";
-  return "";
+  const domain = e.slice(e.lastIndexOf("@") + 1);
+  return TRIAL_BLACKLIST.some((d) => domain === d || domain.endsWith(`.${d}`));
 }
 
 // ── fetch handler ─────────────────────────────────────────────────────────────
@@ -760,9 +679,9 @@ async function handleFetch(request, env) {
       return jsonRes({ total: rows.length, trials: rows });
     }
 
-    // Public Turnstile site key for the trial form (empty until the secret is set on the Worker).
+    // The trial form has no security check any more: always hand out an empty Turnstile site key.
     if (u.pathname === "/trial-config") {
-      return new Response(JSON.stringify({ turnstile_sitekey: env.TURNSTILE_SECRET ? (env.TURNSTILE_SITE_KEY || "") : "" }), {
+      return new Response(JSON.stringify({ turnstile_sitekey: "" }), {
         headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=300" },
       });
     }
@@ -784,33 +703,23 @@ async function handleFetch(request, env) {
   const phoneOnly = whatsapp.replace(/\D/g, "");
   const hasPhone = phoneOnly.length >= 7;
   const emailLooksOk = /^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(email);
-  if (!emailLooksOk && !hasPhone) {
-    return jsonRes({ success: false, code: "contact", message: email
-      ? "That email address doesn't look quite right. Please check it (for example name@gmail.com) or add your WhatsApp number and we'll send your trial there."
-      : "Please enter your email address or WhatsApp number so we can send you your free trial login." }, 400);
+  // Nothing at all to reach the visitor on: the only case we have to send back.
+  if (!email && !hasPhone) {
+    return jsonRes({ success: false, code: "contact", message: "Please enter your email address or WhatsApp number so we can send you your free trial login." }, 400);
   }
 
-  const ip = request.headers.get("CF-Connecting-IP") || "";
-  if (!(await turnstileOk(env, body.turnstile_token || body["cf-turnstile-response"], ip))) {
-    console.log(`[bot] trial blocked (turnstile) ${email}`);
-    return jsonRes({ success: false, code: "captcha", message: "Please complete the security check and try again." }, 403);
+  if (trialBlacklisted(email)) {
+    console.log(`[guard] trial blocked (blacklist) ${email}`);
+    return jsonRes({ success: false, code: "email", message: "Temporary or disposable emails can't receive a free trial. Please use your regular email (Gmail, Outlook, Yahoo, iCloud...)." }, 400);
   }
 
-  // Email we can't send to (missing, typo, domain with no mailbox) but a phone number was given:
-  // don't turn the visitor away. Pass the request to the team to send the trial by WhatsApp.
+  // Email we can't send to (missing, typo, domain with no mailbox): don't turn the visitor away.
+  // Pass the request to the team to send the trial by WhatsApp or by hand.
   const manualTrial = async (why) => {
-    if (hasPhone && (await env.TRIALS.get(`guard:phone:${phoneOnly}`))) {
-      return jsonRes({ success: false, code: "already", message: "A free trial was already sent for this phone number. Please check your WhatsApp, or message us and we'll help." });
-    }
-    if (ip && (await kvCount(env, `guard:ip:${ip}`)) >= TRIAL_IP_LIMIT) {
-      return jsonRes({ success: false, code: "limit", message: "Too many trial requests from your network today. Please message us on WhatsApp and we will set you up." });
-    }
-    try { await env.TRIALS.put(`guard:phone:${phoneOnly}`, "1", { expirationTtl: 90 * TRIAL_DAY }); } catch (_) {}
-    if (ip) await kvBump(env, `guard:ip:${ip}`, TRIAL_DAY);
     console.log(`[guard] manual trial (${why}) ${email || "-"} ${phoneOnly}`);
-    const _note = `<div style="background:#fff3cd;border:1px solid #e0c36c;padding:12px;margin:12px;font-family:Arial,sans-serif;"><strong>⚠ Trial request without a usable email (${why}) — please send the trial by WhatsApp.</strong></div>`;
-    try { await sendEmail(ADMIN_EMAIL, `MANUAL / maplestreamtv.ca / trial / ${name} / ${whatsapp}`, _note + adminEmail(name, email || "—", country, device, whatsapp, notes, "", "", ""), env.RESEND_KEY); } catch (_) {}
-    return jsonRes({ success: true, pending: true, via: "whatsapp" });
+    const _note = `<div style="background:#fff3cd;border:1px solid #e0c36c;padding:12px;margin:12px;font-family:Arial,sans-serif;"><strong>⚠ Trial request without a usable email (${why}) — please send the trial by WhatsApp${hasPhone ? "" : " or reply to the visitor"}.</strong></div>`;
+    try { await sendEmail(ADMIN_EMAIL, `MANUAL / maplestreamtv.ca / trial / ${name} / ${whatsapp || email || "-"}`, _note + adminEmail(name, email || "—", country, device, whatsapp, notes, "", "", ""), env.RESEND_KEY); } catch (_) {}
+    return jsonRes(hasPhone ? { success: true, pending: true, via: "whatsapp" } : { success: true, pending: true });
   };
   if (!emailLooksOk) return manualTrial(email ? "bad_email" : "no_email");
 
@@ -825,45 +734,13 @@ async function handleFetch(request, env) {
     }
   }
 
-  const _bot = await trialBotCheck(request, env, body, name, email);
-  if (_bot) {
-    console.log(`[bot] trial blocked (${_bot}) ${email}`);
-    // Temporary / throwaway mailboxes: the only email we refuse outright.
-    if (["hex_mailbox", "disposable_email", "disposable_list", "domain_flood"].includes(_bot)) {
-      return jsonRes({ success: false, code: "email", message: "Temporary or disposable emails can't receive a free trial. Please use your regular email (Gmail, Outlook, Yahoo, iCloud...)." }, 400);
-    }
-    // Email domain that can't receive mail (often a typo such as gmial.com).
-    if (["bad_email", "no_mail_domain"].includes(_bot)) {
-      if (hasPhone) return manualTrial(_bot);
-      return jsonRes({ success: false, code: "email", message: "We can't deliver to that email address. Please check the spelling, or add your WhatsApp number and we'll send your trial there." }, 400);
-    }
-    return jsonRes({ success: true, pending: true });
+  // Domain that can't receive mail at all (e.g. a typo): the welcome email would fail, so pass the
+  // request to the team instead of losing it. Repeat emails, repeat phone numbers, unknown or
+  // throwaway domains and busy networks are all allowed.
+  {
+    const domain = email.slice(email.lastIndexOf("@") + 1).toLowerCase();
+    if (!TRIAL_FREE_PROVIDERS.has(domain) && !(await domainReceivesMail(domain))) return manualTrial("no_mail_domain");
   }
-
-  // One trial per mailbox and per phone number; a soft limit per network.
-  const normEmail = normalizeEmail(email);
-  const phoneDigits = String(whatsapp || "").replace(/\D/g, "");
-  const alreadyMsg = "A free trial was already sent for this email or phone number. Please check your inbox and spam folder, or message us on WhatsApp.";
-  if ((await env.TRIALS.get(`guard:email:${normEmail}`)) || (await env.TRIALS.get(`trial:${email}`))) {
-    console.log(`[guard] repeat trial (email) ${email}`);
-    return jsonRes({ success: false, code: "already", message: alreadyMsg });
-  }
-  if (phoneDigits.length >= 8 && (await env.TRIALS.get(`guard:phone:${phoneDigits}`))) {
-    console.log(`[guard] repeat trial (phone) ${email} ${phoneDigits}`);
-    return jsonRes({ success: false, code: "already", message: alreadyMsg });
-  }
-  if (ip && (await kvCount(env, `guard:ip:${ip}`)) >= TRIAL_IP_LIMIT) {
-    console.log(`[guard] ip limit ${ip} ${email}`);
-    return jsonRes({ success: false, code: "limit", message: "Too many trial requests from your network today. Please message us on WhatsApp and we will set you up." });
-  }
-  // Record before any panel call so a burst of the same request can't slip through.
-  try {
-    await env.TRIALS.put(`guard:email:${normEmail}`, "1", { expirationTtl: 90 * TRIAL_DAY });
-    if (phoneDigits.length >= 8) await env.TRIALS.put(`guard:phone:${phoneDigits}`, "1", { expirationTtl: 90 * TRIAL_DAY });
-  } catch (_) {}
-  if (ip) await kvBump(env, `guard:ip:${ip}`, TRIAL_DAY);
-  const _dom = normEmail.slice(normEmail.lastIndexOf("@") + 1);
-  if (!TRIAL_FREE_PROVIDERS.has(_dom)) await kvBump(env, `guard:dom:${_dom}`, TRIAL_DAY);
 
   let step = "bouquet";
   try {
@@ -952,7 +829,16 @@ async function handleFetch(request, env) {
 
     // 5. Welcome email
     step = "email_client";
-    const welcomeEmailId = await sendEmail(email, trialSubject(), welcomeEmail(name, username, password, m3uUrl), RESEND_KEY);
+    // A failed welcome email must not lose the trial: the team gets the login to send by hand.
+    let welcomeEmailId = null;
+    try {
+      welcomeEmailId = await sendEmail(email, trialSubject(), welcomeEmail(name, username, password, m3uUrl), RESEND_KEY);
+    } catch (mailErr) {
+      console.error(`[email_client] ${mailErr.message} — admin notified`);
+      const _why = String(mailErr.message || "").replace(/[<>&]/g, "");
+      const _note = `<div style="background:#fff3cd;border:1px solid #e0c36c;padding:12px;margin:12px;font-family:Arial,sans-serif;"><strong>⚠ Trial created but the welcome email failed — please send the login below by hand.</strong><br>Error: ${_why}</div>`;
+      try { await sendEmail(ADMIN_EMAIL, `MANUAL / maplestreamtv.ca / trial / ${name} / ${email}`, _note + adminEmail(name, email, country, device, whatsapp, notes, username, password, m3uUrl), RESEND_KEY); } catch (_) {}
+    }
     // Update KV with Resend email ID so cron can thread reminder/follow-up replies
     if (welcomeEmailId) {
       trialData.welcome_email_id = welcomeEmailId;
@@ -1012,7 +898,7 @@ async function welcomeBounced(id, resendKey) {
 
 // One email a day listing the new trials (instead of one email per trial).
 async function sendTrialDigest(env, resendKey, now) {
-  if (ADMIN_NOTIFY === "instant") return;
+  // Runs in instant mode too, so trials queued while daily mode was on still get sent once.
   if (new Date(now).getUTCHours() !== DIGEST_HOUR_UTC) return;
   const raw = await env.TRIALS.get("digest:pending");
   if (!raw) return;
